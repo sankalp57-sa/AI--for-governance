@@ -5,6 +5,7 @@ import pandas as pd
 import streamlit as st
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
+from routing import APP_VERSION
 from routing.engine import train_routing_model, route_complaint
 
 ROOT = Path(__file__).parent
@@ -13,7 +14,7 @@ AUDIT_PATH = ROOT / "review_audit_log.csv"
 
 st.set_page_config(page_title="Explainable Grievance Routing Assistant", page_icon="🏛️", layout="wide")
 st.title("🏛️ Explainable Grievance Routing Assistant")
-st.caption("Hackathon prototype v0.7 · Synthetic data only · Not for real municipal use")
+st.caption(f"Hackathon prototype {APP_VERSION} · Synthetic data only · Not for real municipal use")
 st.warning("All examples are synthetic. Metrics are internal demonstrations, not evidence of real-world accuracy. Human confirmation is required before final routing.")
 
 @st.cache_data
@@ -86,7 +87,7 @@ with tab1:
                     "human_decision": chosen,
                     "reviewer_demo_id": reviewer,
                     "review_note": note,
-                    "model_version": "v0.7-hybrid-tfidf-logreg",
+                    "model_version": f"{APP_VERSION}-hybrid-tfidf-logreg",
                     "data_origin": "synthetic_demo",
                 }
                 exists = AUDIT_PATH.exists()
