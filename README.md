@@ -3,8 +3,8 @@
 
 An explainable, human-in-the-loop prototype for routing citizen complaints to the appropriate government department.
 
-**Hackathon:** AI Synergy Hackathon 2026 â€” Governance
-**Version:** v0.8
+**Hackathon:** AI Synergy Hackathon 2026 — Governance
+**Version:** v0.9-dev (application; synthetic dataset remains v0.7)
 **Repository:** https://github.com/sankalp57-sa/AI--for-governance
 
 ## Problem Statement
