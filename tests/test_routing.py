@@ -1,3 +1,4 @@
+from functools import lru_cache
 from pathlib import Path
 import pandas as pd
 from routing.engine import train_routing_model, route_complaint, rule_candidates
@@ -5,6 +6,8 @@ from routing.engine import train_routing_model, route_complaint, rule_candidates
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "synthetic_grievance_dataset_v0_7.csv"
 
+
+@lru_cache(maxsize=1)
 def get_model():
     return train_routing_model(pd.read_csv(DATA, encoding="utf-8-sig"))[0]
 
@@ -36,10 +39,19 @@ def test_no_rule_match_requires_review():
     assert "no_rule_evidence" in result["reason_codes"]
 
 def test_rule_model_disagreement_requires_review():
-    model = get_model()
-    result = route_complaint(model, "Garbage collection and water supply are both affected")
+    class StubClassifier:
+        classes_ = ["sanitation", "water_supply"]
+
+    class StubModel:
+        named_steps = {"clf": StubClassifier()}
+
+        def predict_proba(self, texts):
+            # Confidently predicts sanitation even when the complaint matches water_supply rules.
+            return [[0.90, 0.10] for _ in texts]
+
+    result = route_complaint(StubModel(), "There is no water supply today")
     assert result["review_required"] is True
-    assert "multiple_rule_categories_matched" in result["reason_codes"]
+    assert "rules_and_model_disagree" in result["reason_codes"]
 
 def test_vague_complaint_requires_review():
     result = route_complaint(get_model(), "Something is wrong near my house, please help")
