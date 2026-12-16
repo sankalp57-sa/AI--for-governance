@@ -54,24 +54,36 @@ def rule_candidates(text: str) -> dict[str, list[str]]:
     return hits
 
 
-def train_routing_model(df: pd.DataFrame, random_state: int = 42):
+def prepare_training_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """Validate and clean training rows without mutating the input DataFrame."""
     required = {"complaint_text", "label"}
     missing = required - set(df.columns)
     if missing:
         raise ValueError(f"Dataset missing required columns: {', '.join(sorted(missing))}")
     clean = df.dropna(subset=["complaint_text", "label"]).copy()
     clean["complaint_text"] = clean["complaint_text"].astype(str)
-    clean = clean[clean["complaint_text"].str.strip().ne("")]
+    clean["label"] = clean["label"].astype(str).str.strip()
+    clean = clean[clean["complaint_text"].str.strip().ne("") & clean["label"].ne("")]
     if clean["label"].nunique() < 2 or clean["label"].value_counts().min() < 2:
         raise ValueError("Need at least two labels and at least two examples per label for a stratified split.")
+    return clean.reset_index(drop=True)
+
+
+def build_routing_pipeline(random_state: int = 42) -> Pipeline:
+    """Create the TF-IDF + Logistic Regression baseline pipeline."""
+    return Pipeline([
+        ("tfidf", TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True)),
+        ("clf", LogisticRegression(max_iter=2000, class_weight="balanced", random_state=random_state)),
+    ])
+
+
+def train_routing_model(df: pd.DataFrame, random_state: int = 42):
+    clean = prepare_training_dataframe(df)
     X_train, X_test, y_train, y_test = train_test_split(
         clean["complaint_text"], clean["label"], test_size=0.25,
         random_state=random_state, stratify=clean["label"]
     )
-    model = Pipeline([
-        ("tfidf", TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True)),
-        ("clf", LogisticRegression(max_iter=2000, class_weight="balanced", random_state=random_state)),
-    ])
+    model = build_routing_pipeline(random_state=random_state)
     model.fit(X_train, y_train)
     pred = model.predict(X_test)
     metrics = {
