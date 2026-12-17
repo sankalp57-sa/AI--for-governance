@@ -1,10 +1,9 @@
 from pathlib import Path
 import pandas as pd
 import streamlit as st
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
 from routing import APP_VERSION
 from routing.audit import append_audit_row, build_audit_row, export_safe_audit_csv, load_audit_log
+from routing.duplicates import find_similar_complaints
 from routing.engine import train_routing_model, route_complaint
 
 ROOT = Path(__file__).parent
@@ -40,9 +39,14 @@ with tab1:
         if not complaint.strip():
             st.error("Enter a complaint first.")
         else:
+            st.session_state["last_complaint"] = complaint
+            st.session_state["last_threshold"] = threshold
             st.session_state["last_result"] = route_complaint(model, complaint, threshold)
             st.session_state["last_channel"] = channel
             st.session_state.pop("last_saved_signature", None)
+    if "last_complaint" in st.session_state and st.session_state.get("last_threshold") != threshold:
+        st.session_state["last_threshold"] = threshold
+        st.session_state["last_result"] = route_complaint(model, st.session_state["last_complaint"], threshold)
     result = st.session_state.get("last_result")
     if result:
         st.subheader("Routing recommendation")
@@ -126,12 +130,7 @@ with tab4:
         if not query.strip():
             st.error("Enter a complaint to compare.")
         else:
-            corpus = df["complaint_text"].astype(str).tolist()
-            vectorizer = TfidfVectorizer(analyzer="char", ngram_range=(2, 5), min_df=1)
-            matrix = vectorizer.fit_transform(corpus + [query])
-            sims = cosine_similarity(matrix[-1], matrix[:-1]).ravel()
-            results = pd.DataFrame({"complaint_id": df["complaint_id"], "candidate_text": df["complaint_text"], "synthetic_label": df["label"], "language_group": df["language_group"], "similarity": sims}).sort_values("similarity", ascending=False)
-            candidates = results[results["similarity"] >= sim_threshold].head(5)
+            candidates = find_similar_complaints(df, query, threshold=sim_threshold, top_k=5)
             if candidates.empty:
                 st.info("No candidates exceeded this threshold. This does not prove no duplicate exists.")
             else:
