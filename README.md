@@ -50,7 +50,7 @@ The evaluation scripts compare:
 - ML-only routing
 - Hybrid routing
 
-Metrics include accuracy, macro-averaged precision, recall and F1, review rate, and per-class results. The dataset audit checks basic data-quality issues.
+Metrics separate overall accuracy, 5-department macro-averaged precision, recall, and F1 (excluding `needs_review`), human-review triage rates, selective accuracy on auto-routed items, per-class confusion matrices, language-group slices, and stratified cross-validation diagnostics. The dataset audit checks missing fields, normalized duplicates, conflicting labels, and near-duplicate pairs without modifying rows. Each evaluation run writes `evaluation_report.json`, `evaluation_report.md`, and CSV/JSON artifacts into a timestamped directory under `evaluation/results/runs/` without overwriting prior runs.
 
 Results must be reported from the actual evaluation output. Synthetic-data results are exploratory and do not demonstrate real-world accuracy, fairness, or generalizability.
 
@@ -100,6 +100,15 @@ The current evaluation dataset is synthetic. It must not be represented as real 
 The prototype focuses on complaint categorization, routing recommendations, explanations, review flags, and exploratory evaluation.
 
 Live government-system integrations, automatic complaint resolution, and verified real-world performance claims are not established by this prototype.
+
+## Version 0.9-dev
+
+Version 0.9-dev establishes the post-hackathon reliability foundation:
+
+- Centralized application versioning (`APP_VERSION = "v0.9-dev"`) across UI captions, audit logs, and evaluation metadata.
+- Hardened local audit-log CSV writes/exports against spreadsheet formula injection, switched rule evidence to JSON serialization, and prevented duplicate back-to-back saves in the UI session.
+- Extracted similarity-based duplicate candidate lookup and synchronized UI threshold updates with displayed recommendations.
+- Upgraded evaluation and dataset audits with train/test leakage checks, separated department vs. `needs_review` scoring, language-group breakdowns, stratified cross-validation diagnostics, JSON/Markdown reports, and non-overwriting run archives.
 
 ## Version 0.8
 
