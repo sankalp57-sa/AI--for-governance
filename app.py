@@ -1,11 +1,10 @@
-import csv
-from datetime import datetime, timezone
 from pathlib import Path
 import pandas as pd
 import streamlit as st
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 from routing import APP_VERSION
+from routing.audit import append_audit_row, build_audit_row, export_safe_audit_csv, load_audit_log
 from routing.engine import train_routing_model, route_complaint
 
 ROOT = Path(__file__).parent
@@ -43,6 +42,7 @@ with tab1:
         else:
             st.session_state["last_result"] = route_complaint(model, complaint, threshold)
             st.session_state["last_channel"] = channel
+            st.session_state.pop("last_saved_signature", None)
     result = st.session_state.get("last_result")
     if result:
         st.subheader("Routing recommendation")
@@ -75,29 +75,28 @@ with tab1:
             reviewer = st.text_input("Reviewer demo ID (do not enter real personal identifiers)", value="demo-reviewer-1")
             note = st.text_input("Review note / reason for correction (optional)")
             if st.button("Save human decision"):
-                row = {
-                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-                    "complaint_text": result.get("original_complaint", ""),
-                    "source_channel": st.session_state.get("last_channel", "Other"),
-                    "model_suggestion": result.get("suggested_label", ""),
-                    "top_model_score_not_calibrated": result.get("score", ""),
-                    "review_required": result.get("review_required", True),
-                    "reason_codes": ";".join(result.get("reason_codes", [])),
-                    "rule_candidates": repr(result.get("rule_candidates", {})),
-                    "human_decision": chosen,
-                    "reviewer_demo_id": reviewer,
-                    "review_note": note,
-                    "model_version": f"{APP_VERSION}-hybrid-tfidf-logreg",
-                    "data_origin": "synthetic_demo",
-                }
-                exists = AUDIT_PATH.exists()
-                with AUDIT_PATH.open("a", newline="", encoding="utf-8") as f:
-                    writer = csv.DictWriter(f, fieldnames=list(row.keys()))
-                    if not exists:
-                        writer.writeheader()
-                    writer.writerow(row)
-                st.success("Human decision saved to the local demo audit log.")
-                st.caption("This does not submit a complaint to any municipality.")
+                submission_signature = (
+                    result.get("original_complaint", ""),
+                    st.session_state.get("last_channel", "Other"),
+                    chosen,
+                    reviewer,
+                    note,
+                )
+                if st.session_state.get("last_saved_signature") == submission_signature:
+                    st.info("This exact decision was already saved for the current analysis.")
+                else:
+                    row = build_audit_row(
+                        result=result,
+                        source_channel=st.session_state.get("last_channel", "Other"),
+                        human_decision=chosen,
+                        reviewer_demo_id=reviewer,
+                        review_note=note,
+                        model_version=f"{APP_VERSION}-hybrid-tfidf-logreg",
+                    )
+                    append_audit_row(AUDIT_PATH, row)
+                    st.session_state["last_saved_signature"] = submission_signature
+                    st.success("Human decision saved to the local demo audit log.")
+                    st.caption("This does not submit a complaint to any municipality.")
 
 with tab2:
     c1, c2, c3 = st.columns(3)
@@ -111,10 +110,10 @@ with tab2:
     st.bar_chart(df["label"].value_counts())
 
 with tab3:
-    if AUDIT_PATH.exists():
-        audit = pd.read_csv(AUDIT_PATH)
+    audit = load_audit_log(AUDIT_PATH)
+    if not audit.empty:
         st.dataframe(audit, use_container_width=True)
-        st.download_button("Download audit CSV", audit.to_csv(index=False), "review_audit_log.csv", "text/csv")
+        st.download_button("Download audit CSV", export_safe_audit_csv(audit), "review_audit_log.csv", "text/csv")
     else:
         st.info("No review decisions saved yet. Analyse a complaint and save a staff decision in the first tab.")
 
