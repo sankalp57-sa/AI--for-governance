@@ -25,7 +25,7 @@ from sklearn.metrics import (
     recall_score,
 )
 from sklearn.metrics.pairwise import cosine_similarity
-from sklearn.model_selection import StratifiedKFold, train_test_split
+from sklearn.model_selection import GroupShuffleSplit, StratifiedGroupKFold, StratifiedKFold, train_test_split
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -147,6 +147,23 @@ def detect_train_test_leakage(
     }
 
 
+def assert_disjoint_split(train_df: pd.DataFrame, test_df: pd.DataFrame) -> None:
+    """Ensure train and test DataFrames never share row indices or complaint IDs."""
+    index_overlap = set(train_df.index) & set(test_df.index)
+    if index_overlap:
+        raise ValueError(
+            f"Train and test splits share {len(index_overlap)} row index(es); refusing to fit on overlapping data."
+        )
+    if "complaint_id" in train_df.columns and "complaint_id" in test_df.columns:
+        train_ids = {str(v).strip() for v in train_df["complaint_id"].dropna() if str(v).strip()}
+        test_ids = {str(v).strip() for v in test_df["complaint_id"].dropna() if str(v).strip()}
+        id_overlap = train_ids & test_ids
+        if id_overlap:
+            raise ValueError(
+                f"Train and test splits share {len(id_overlap)} complaint_id value(s); refusing to fit on overlapping data."
+            )
+
+
 def evaluate_split(
     train_df: pd.DataFrame,
     test_df: pd.DataFrame,
@@ -155,6 +172,7 @@ def evaluate_split(
     margin_threshold: float = HYBRID_MARGIN_THRESHOLD,
 ) -> pd.DataFrame:
     """Fit preprocessing and classifier on train_df only and evaluate all policies on test_df."""
+    assert_disjoint_split(train_df, test_df)
     model = build_routing_pipeline(random_state=random_state)
     model.fit(train_df["complaint_text"], train_df["label"])
 
@@ -301,14 +319,24 @@ def run_cross_validation(
     max_splits: int = 4,
 ) -> tuple[pd.DataFrame, int]:
     """Run stratified k-fold out-of-fold evaluation for split-variance diagnostics."""
+    norm_groups = _normalize_for_leakage(clean_df["complaint_text"])
+    has_duplicate_texts = bool(norm_groups.duplicated().any())
     min_class_count = int(clean_df["label"].value_counts().min())
-    n_splits = min(max_splits, min_class_count)
-    if n_splits < 2:
-        return pd.DataFrame(), 0
+    if has_duplicate_texts:
+        n_splits = min(max_splits, min_class_count, int(norm_groups.nunique()))
+        if n_splits < 2:
+            return pd.DataFrame(), 0
+        splitter = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+        splits = splitter.split(clean_df["complaint_text"], clean_df["label"], groups=norm_groups)
+    else:
+        n_splits = min(max_splits, min_class_count)
+        if n_splits < 2:
+            return pd.DataFrame(), 0
+        splitter = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+        splits = splitter.split(clean_df["complaint_text"], clean_df["label"])
 
-    skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
     oof_frames = []
-    for train_idx, test_idx in skf.split(clean_df["complaint_text"], clean_df["label"]):
+    for train_idx, test_idx in splits:
         oof_frames.append(
             evaluate_split(
                 clean_df.iloc[train_idx],
@@ -383,20 +411,29 @@ def evaluate_dataset(
     department_labels = [label for label in all_labels if label != HUMAN_REVIEW_LABEL]
 
     indices = list(clean.index)
+    norm_groups = _normalize_for_leakage(clean["complaint_text"])
+    has_duplicate_texts = bool(norm_groups.duplicated().any())
     min_count = int(clean["label"].value_counts().min())
     expected_test_count = (
         int(round(len(clean) * test_size))
         if isinstance(test_size, float)
         else int(test_size)
     )
-    can_stratify = min_count >= 2 and expected_test_count >= len(all_labels)
-    split_strategy = "stratified" if can_stratify else "unstratified_fallback"
-    train_idx, test_idx = train_test_split(
-        indices,
-        test_size=test_size,
-        random_state=random_state,
-        stratify=clean["label"] if can_stratify else None,
-    )
+    if has_duplicate_texts and norm_groups.nunique() >= 2:
+        splitter = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=random_state)
+        train_pos, test_pos = next(splitter.split(indices, clean["label"], groups=norm_groups))
+        train_idx = [indices[i] for i in train_pos]
+        test_idx = [indices[i] for i in test_pos]
+        split_strategy = "group_shuffle_duplicate_safe"
+    else:
+        can_stratify = min_count >= 2 and expected_test_count >= len(all_labels)
+        split_strategy = "stratified" if can_stratify else "unstratified_fallback"
+        train_idx, test_idx = train_test_split(
+            indices,
+            test_size=test_size,
+            random_state=random_state,
+            stratify=clean["label"] if can_stratify else None,
+        )
     train_df, test_df = clean.loc[train_idx], clean.loc[test_idx]
     leakage_check = detect_train_test_leakage(train_df, test_df)
 

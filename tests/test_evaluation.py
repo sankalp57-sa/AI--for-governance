@@ -2,15 +2,19 @@ import json
 import pandas as pd
 import pytest
 
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+
 from evaluation.audit_dataset import audit_dataframe
 from evaluation.evaluate import (
     compute_approach_metrics,
     detect_train_test_leakage,
     evaluate_dataset,
+    evaluate_split,
     render_markdown_report,
     save_evaluation_outputs,
 )
-from routing.engine import build_routing_pipeline, prepare_training_dataframe
+from routing.engine import build_routing_pipeline, prepare_training_dataframe, train_routing_model
 
 
 def _sample_dataframe() -> pd.DataFrame:
@@ -198,3 +202,111 @@ def test_audit_dataframe_flags_duplicates_conflicts_and_near_duplicates():
     assert len(exact_dupes) == 2
     assert len(conflict_rows) == 2
     assert not near_dupes.empty
+
+
+def test_evaluate_split_rejects_overlapping_indices_or_ids():
+    df = _sample_dataframe()
+    with pytest.raises(ValueError, match="row index"):
+        evaluate_split(df, df)
+
+    train_df = df.iloc[:8].copy()
+    test_df = df.iloc[8:].copy()
+    test_df.iloc[0, test_df.columns.get_loc("complaint_id")] = train_df.iloc[0]["complaint_id"]
+    with pytest.raises(ValueError, match="complaint_id"):
+        evaluate_split(train_df, test_df)
+
+
+def test_preprocessing_and_model_fit_only_see_training_data(monkeypatch):
+    df = _sample_dataframe()
+    train_df = df.iloc[[0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14]].copy()
+    probe_row = df.iloc[[3]].copy()
+    sentinel = "only_in_test_split_sentinel_token"
+    test_df_a = pd.concat([
+        probe_row,
+        df.iloc[[7, 11, 15]],
+    ])
+    test_df_b = pd.concat([
+        probe_row,
+        pd.DataFrame([
+            ("C99", f"{sentinel} pothole road", "roads", "English"),
+            ("C100", f"{sentinel} water shortage", "water_supply", "English"),
+        ], columns=df.columns, index=[99, 100]),
+    ])
+
+    fit_calls = []
+    orig_fit_transform = TfidfVectorizer.fit_transform
+    orig_clf_fit = LogisticRegression.fit
+
+    def spy_fit_transform(self, raw_documents, y=None):
+        fit_calls.append(("tfidf", list(raw_documents)))
+        return orig_fit_transform(self, raw_documents, y)
+
+    def spy_clf_fit(self, X, y, sample_weight=None):
+        fit_calls.append(("clf", X.shape[0], list(y)))
+        return orig_clf_fit(self, X, y, sample_weight=sample_weight)
+
+    monkeypatch.setattr(TfidfVectorizer, "fit_transform", spy_fit_transform)
+    monkeypatch.setattr(LogisticRegression, "fit", spy_clf_fit)
+
+    pred_a = evaluate_split(train_df, test_df_a, random_state=42)
+    pred_b = evaluate_split(train_df, test_df_b, random_state=42)
+
+    tfidf_docs = [call[1] for call in fit_calls if call[0] == "tfidf"]
+    clf_calls = [call for call in fit_calls if call[0] == "clf"]
+    assert len(tfidf_docs) == 2
+    assert len(clf_calls) == 2
+    for docs in tfidf_docs:
+        assert docs == train_df["complaint_text"].tolist()
+        assert all(sentinel not in doc for doc in docs)
+    for _, n_rows, y_vals in clf_calls:
+        assert n_rows == len(train_df)
+        assert y_vals == train_df["label"].tolist()
+
+    # Predictions and scores on the shared probe row must be invariant to other test rows.
+    probe_cols = ["ml_prediction", "hybrid_prediction", "hybrid_top_score_not_calibrated"]
+    pd.testing.assert_series_equal(pred_a.iloc[0][probe_cols], pred_b.iloc[0][probe_cols])
+
+
+def test_train_routing_model_fits_exclusively_on_train_split_and_is_reproducible(monkeypatch):
+    df = _sample_dataframe()
+    seen_fit_docs = []
+    orig_fit_transform = TfidfVectorizer.fit_transform
+
+    def spy_fit_transform(self, raw_documents, y=None):
+        seen_fit_docs.append(list(raw_documents))
+        return orig_fit_transform(self, raw_documents, y)
+
+    monkeypatch.setattr(TfidfVectorizer, "fit_transform", spy_fit_transform)
+    _, metrics_1 = train_routing_model(df, random_state=42)
+    _, metrics_2 = train_routing_model(df, random_state=42)
+
+    assert len(seen_fit_docs) == 2
+    assert seen_fit_docs[0] == seen_fit_docs[1]
+    assert len(seen_fit_docs[0]) + metrics_1["test_rows"] == len(df)
+    test_texts = set(df.loc[metrics_1["y_test"].index, "complaint_text"])
+    assert set(seen_fit_docs[0]).isdisjoint(test_texts)
+    assert list(metrics_1["y_test"]) == list(metrics_2["y_test"])
+    assert list(metrics_1["predictions"]) == list(metrics_2["predictions"])
+
+
+def test_duplicate_normalized_texts_do_not_leak_across_train_and_test():
+    df = _sample_dataframe()
+    dup_rows = pd.DataFrame([
+        ("C17", "  GARBAGE is piling up on our street ", "sanitation", "English"),
+        ("C18", "  no water supply since morning ", "water_supply", "English"),
+    ], columns=df.columns)
+    combined = pd.concat([df, dup_rows], ignore_index=True)
+
+    results = evaluate_dataset(combined, random_state=42, test_size=0.25)
+    assert results["report_json"]["dataset_identity"]["total_records"] == len(combined)
+    assert results["report_json"]["dataset_identity"]["valid_records_evaluated"] == len(combined)
+    assert results["report_json"]["split_config"]["strategy"] == "group_shuffle_duplicate_safe"
+    assert results["leakage_check"]["exact_normalized_text_overlap_count"] == 0
+    assert results["leakage_check"]["has_exact_leakage"] is False
+
+
+def test_different_random_seeds_produce_different_splits():
+    df = _sample_dataframe()
+    res_42 = evaluate_dataset(df, random_state=42, test_size=0.25)
+    res_99 = evaluate_dataset(df, random_state=99, test_size=0.25)
+    assert list(res_42["test_df"]["complaint_id"]) != list(res_99["test_df"]["complaint_id"])
