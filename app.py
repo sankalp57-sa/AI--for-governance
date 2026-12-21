@@ -5,6 +5,7 @@ from routing import APP_VERSION
 from routing.audit import append_audit_row, build_audit_row, export_safe_audit_csv, load_audit_log
 from routing.duplicates import find_similar_complaints
 from routing.engine import train_routing_model, route_complaint
+from routing.explainability import explain_complaint_routing
 
 ROOT = Path(__file__).parent
 DATA_PATH = ROOT / "data" / "synthetic_grievance_dataset_v0_7.csv"
@@ -23,6 +24,18 @@ def load_data():
 def get_model():
     return train_routing_model(load_data())
 
+
+def analyze_complaint_with_explanation(model, complaint_text: str, threshold: float) -> tuple[dict, dict]:
+    """Run route_complaint once and build a structured explanation from that result."""
+    routing_result = route_complaint(model, complaint_text, threshold)
+    explanation = explain_complaint_routing(
+        complaint_text,
+        model=model,
+        threshold=threshold,
+        routing_result=routing_result,
+    )
+    return routing_result, explanation
+
 df = load_data()
 model, metrics = get_model()
 with st.sidebar:
@@ -39,40 +52,77 @@ with tab1:
         if not complaint.strip():
             st.error("Enter a complaint first.")
         else:
+            routing_result, explanation = analyze_complaint_with_explanation(model, complaint, threshold)
             st.session_state["last_complaint"] = complaint
             st.session_state["last_threshold"] = threshold
-            st.session_state["last_result"] = route_complaint(model, complaint, threshold)
+            st.session_state["last_result"] = routing_result
+            st.session_state["last_explanation"] = explanation
             st.session_state["last_channel"] = channel
             st.session_state.pop("last_saved_signature", None)
     if "last_complaint" in st.session_state and st.session_state.get("last_threshold") != threshold:
+        routing_result, explanation = analyze_complaint_with_explanation(
+            model, st.session_state["last_complaint"], threshold
+        )
         st.session_state["last_threshold"] = threshold
-        st.session_state["last_result"] = route_complaint(model, st.session_state["last_complaint"], threshold)
+        st.session_state["last_result"] = routing_result
+        st.session_state["last_explanation"] = explanation
     result = st.session_state.get("last_result")
     if result:
+        explanation_data = st.session_state.get("last_explanation")
+        if explanation_data is None:
+            explanation_data = explain_complaint_routing(
+                result.get("original_complaint", ""),
+                model=model,
+                threshold=threshold,
+                routing_result=result,
+            )
+            st.session_state["last_explanation"] = explanation_data
         st.subheader("Routing recommendation")
         if result["suggested_label"] is None:
             st.error("No usable complaint text. Enter a complaint to continue.")
         else:
-            c1, c2 = st.columns(2)
+            c1, c2, c3 = st.columns(3)
             c1.metric("Suggested department", result["suggested_label"].replace("_", " ").title())
-            c2.metric("Top model score (not calibrated confidence)", f"{result['score']:.3f}")
+            c2.metric("Top model score (uncalibrated, not confidence)", f"{result['score']:.3f}")
+            c3.metric("Routing method", explanation_data["routing_method"].replace("_", " ").title())
             if result["review_required"]:
                 st.error("Human review required before routing.")
             else:
                 st.success("No review trigger fired under the demo policy. Staff confirmation is still required.")
             st.write("**Why was this suggested?**")
-            st.write(result.get("explanation", "No explanation available."))
-            st.write("**Review reason codes**")
-            st.write(", ".join(result["reason_codes"]).replace("_", " ").capitalize())
+            st.write(explanation_data.get("summary") or result.get("explanation", "No explanation available."))
+            agreement = explanation_data["rule_ml_agreement"]
+            st.write("**Rule vs. ML agreement**")
+            st.write(f"`{agreement['status']}` — {agreement['detail']}")
+            st.write("**Human-review reasons**")
+            for reason in explanation_data["human_review"]["reasons"]:
+                st.write(f"- `{reason['code']}` ({reason['condition']}): {reason['detail']}")
             st.write("**Rule-based evidence**")
-            if result["rule_candidates"]:
-                for label, phrases in result["rule_candidates"].items():
-                    st.write(f"- {label.replace('_', ' ').title()}: matched phrase(s) {', '.join(phrases)}")
+            rule_ev = explanation_data["rule_evidence"]
+            if rule_ev["matched_rules"]:
+                for rule_item in rule_ev["matched_rules"]:
+                    st.write(
+                        f"- {rule_item['rule_name'].replace('_', ' ').title()}: "
+                        f"matched phrase(s) {', '.join(rule_item['matched_phrases'])}"
+                    )
             else:
                 st.write("No configured rule phrase matched. This does not mean the complaint is invalid.")
-            st.write("**Alternative model suggestions**")
-            st.dataframe(pd.DataFrame(result["alternatives"]), use_container_width=True, hide_index=True)
-            st.caption(result["policy_note"])
+            if rule_ev["vague_phrases_matched"]:
+                st.write(f"- Vague phrase(s) matched: {', '.join(rule_ev['vague_phrases_matched'])}")
+            ml_ev = explanation_data["ml_evidence"]
+            st.write("**ML evidence (uncalibrated scores — not calibrated confidence)**")
+            if ml_ev["second_department"] is not None and ml_ev["score_margin"] is not None:
+                st.caption(
+                    f"Runner-up: `{ml_ev['second_department']}` ({ml_ev['second_score']:.3f}) · "
+                    f"Top-two score margin: {ml_ev['score_margin']:.3f} · Score calibrated: {ml_ev['score_is_calibrated']}"
+                )
+            st.write("**Alternative model suggestions (uncalibrated scores)**")
+            st.dataframe(pd.DataFrame(ml_ev["alternatives"]), use_container_width=True, hide_index=True)
+            st.write("**Top TF-IDF + Logistic Regression token weights (not causal)**")
+            if ml_ev["top_feature_contributions"]:
+                st.dataframe(pd.DataFrame(ml_ev["top_feature_contributions"]), use_container_width=True, hide_index=True)
+            st.caption(ml_ev["evidence_note"])
+            st.caption(explanation_data["policy_note"])
             labels = sorted(model.named_steps["clf"].classes_)
             default_label = result["suggested_label"] if result["suggested_label"] in labels else labels[0]
             chosen = st.selectbox("Staff-confirmed label", labels, index=labels.index(default_label))
