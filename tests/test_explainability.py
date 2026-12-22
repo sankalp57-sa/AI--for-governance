@@ -186,3 +186,23 @@ def test_explain_complaint_routing_preserves_existing_routing_decisions():
             r["rule_name"]: r["matched_phrases"]
             for r in exp["rule_evidence"]["matched_rules"]
         } == raw["rule_candidates"]
+
+
+def test_explain_complaint_routing_reuses_routing_result_without_rerunning_predict_proba(monkeypatch):
+    model = _fitted_synthetic_model()
+    text = "Garbage has not been collected from our street."
+    raw = route_complaint(model, text, threshold=0.55, margin_threshold=0.10)
+
+    predict_proba_calls = 0
+    orig_predict_proba = model.__class__.predict_proba
+
+    def spy_predict_proba(self, X):
+        nonlocal predict_proba_calls
+        predict_proba_calls += 1
+        return orig_predict_proba(self, X)
+
+    monkeypatch.setattr(model.__class__, "predict_proba", spy_predict_proba)
+    exp = explain_complaint_routing(text, model=model, threshold=0.55, routing_result=raw)
+    assert predict_proba_calls == 0
+    assert exp["ml_evidence"]["score"] == raw["score"]
+    assert len(exp["ml_evidence"]["top_feature_contributions"]) > 0
