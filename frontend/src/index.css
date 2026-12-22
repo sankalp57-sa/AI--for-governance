@@ -1,0 +1,46 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    background-color: #f4f6fa;
+    color: #0f172a;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Signature curved active sidebar tab inspired by the GIS operations console */
+.sidebar-active-tab {
+  position: relative;
+  background-color: #ffffff;
+  color: #0041a8;
+  border-top-left-radius: 9999px;
+  border-bottom-left-radius: 9999px;
+}
+
+@media (min-width: 1024px) {
+  .sidebar-active-tab::before,
+  .sidebar-active-tab::after {
+    content: '';
+    position: absolute;
+    right: 0;
+    width: 18px;
+    height: 18px;
+    pointer-events: none;
+  }
+
+  .sidebar-active-tab::before {
+    top: -18px;
+    background: radial-gradient(circle at 0 0, transparent 18px, #ffffff 18.5px);
+  }
+
+  .sidebar-active-tab::after {
+    bottom: -18px;
+    background: radial-gradient(circle at 0 100%, transparent 18px, #ffffff 18.5px);
+  }
+}
