@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import ComplaintTrendsCard from './components/ComplaintTrendsCard';
 import ComplaintsPage from './components/ComplaintsPage';
 import DepartmentDistributionCard from './components/DepartmentDistributionCard';
+import HumanReviewPage from './components/HumanReviewPage';
 import KpiOverviewStrip from './components/KpiOverviewStrip';
 import RecentComplaintsCard from './components/RecentComplaintsCard';
 import SecondaryViewPlaceholder from './components/SecondaryViewPlaceholder';
@@ -58,6 +59,8 @@ export default function App() {
             </div>
           ) : activeRoute === 'complaints' ? (
             <ComplaintsPage searchQuery={searchQuery} onSearchChange={setSearchQuery} />
+          ) : activeRoute === 'human-review' ? (
+            <HumanReviewPage searchQuery={searchQuery} onSearchChange={setSearchQuery} />
           ) : (
             <SecondaryViewPlaceholder
               activeItem={activeItem}
