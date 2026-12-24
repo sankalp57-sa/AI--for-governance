@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -13,15 +13,13 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { COMPLAINTS_QUEUE } from '../data/mockDashboardData';
-
-const FINAL_DEPARTMENTS = [
-  'Sanitation',
-  'Water Supply',
-  'Roads',
-  'Street Lighting',
-  'Drainage',
-  'Needs Review',
-];
+import {
+  ACTION_CONFIRMED,
+  ACTION_RETURNED,
+  SELECTABLE_DEPARTMENTS,
+  getInitialFinalDepartment,
+  validateReviewSubmission,
+} from '../utils/reviewValidation';
 
 const REASON_FILTER_OPTIONS = [
   'All',
@@ -85,12 +83,12 @@ export default function HumanReviewPage({ searchQuery, onSearchChange }) {
 
   // In-memory React state for reviewer decisions (demo only; never persisted).
   const [decisionsById, setDecisionsById] = useState({});
-  const [finalDepartment, setFinalDepartment] = useState(
-    reviewQueue[0]?.department || 'Sanitation'
+  const [finalDepartment, setFinalDepartment] = useState(() =>
+    getInitialFinalDepartment(reviewQueue[0])
   );
   const [reviewerId, setReviewerId] = useState('demo-reviewer-1');
   const [reviewNote, setReviewNote] = useState('');
-  const [validationError, setValidationError] = useState('');
+  const [formErrors, setFormErrors] = useState({});
 
   const filteredQueue = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -117,34 +115,66 @@ export default function HumanReviewPage({ searchQuery, onSearchChange }) {
   const selectedComplaint =
     filteredQueue.find((item) => item.id === selectedId) || filteredQueue[0] || null;
 
-  const handleSelectComplaint = (item) => {
-    setSelectedId(item.id);
-    const existing = decisionsById[item.id];
-    setFinalDepartment(existing ? existing.finalDepartment : item.department);
+  useEffect(() => {
+    if (!selectedComplaint) {
+      setFinalDepartment('');
+      setReviewNote('');
+      setFormErrors({});
+      return;
+    }
+    const existing = decisionsById[selectedComplaint.id] || null;
+    setSelectedId(selectedComplaint.id);
+    setFinalDepartment(getInitialFinalDepartment(selectedComplaint, existing));
     setReviewNote(existing ? existing.reviewNote : '');
     if (existing?.reviewerId) {
       setReviewerId(existing.reviewerId);
     }
-    setValidationError('');
+    setFormErrors({});
+  }, [selectedComplaint?.id]);
+
+  const handleSelectComplaint = (item) => {
+    setSelectedId(item.id);
+    const existing = decisionsById[item.id];
+    setFinalDepartment(getInitialFinalDepartment(item, existing));
+    setReviewNote(existing ? existing.reviewNote : '');
+    if (existing?.reviewerId) {
+      setReviewerId(existing.reviewerId);
+    }
+    setFormErrors({});
   };
 
   const handleDecision = (actionStatus) => {
     if (!selectedComplaint) return;
-    const cleanReviewer = reviewerId.trim();
-    if (!cleanReviewer) {
-      setValidationError('Enter a demo reviewer ID (no real personal identifiers) before submitting.');
+    const existing = decisionsById[selectedComplaint.id] || null;
+    const check = validateReviewSubmission({
+      complaintId: selectedComplaint.id,
+      actionStatus,
+      finalDepartment,
+      mlPredictedDepartment: selectedComplaint.mlPredictedDepartment,
+      reviewerId,
+      reviewNote,
+      existingDecision: existing,
+    });
+
+    if (!check.valid) {
+      setFormErrors(check.errors);
       return;
     }
-    setValidationError('');
+
+    setFormErrors({});
     const record = {
       complaintId: selectedComplaint.id,
       status: actionStatus,
       mlPredictedDepartment: selectedComplaint.mlPredictedDepartment,
-      finalDepartment,
-      reviewerId: cleanReviewer,
-      reviewNote: reviewNote.trim(),
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-      overrodeMl: finalDepartment !== selectedComplaint.mlPredictedDepartment,
+      finalDepartment: check.effectiveDepartment,
+      reviewerId: check.cleanReviewer,
+      reviewNote: check.cleanNote,
+      timestamp: new Date().toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+      overrodeMl: check.overrodeMl,
     };
     setDecisionsById((prev) => ({
       ...prev,
@@ -249,7 +279,7 @@ export default function HumanReviewPage({ searchQuery, onSearchChange }) {
               className="h-9 w-full rounded-lg border border-[#E5E9F2] bg-white px-2.5 text-xs font-medium text-slate-700 focus:border-[#0041A8] focus:outline-none"
             >
               <option value="All">Department: All</option>
-              {FINAL_DEPARTMENTS.map((dept) => (
+              {[...SELECTABLE_DEPARTMENTS, 'Needs Review'].map((dept) => (
                 <option key={dept} value={dept}>
                   {dept}
                 </option>
@@ -518,15 +548,34 @@ export default function HumanReviewPage({ searchQuery, onSearchChange }) {
                     <select
                       id="review-final-dept"
                       value={finalDepartment}
-                      onChange={(e) => setFinalDepartment(e.target.value)}
-                      className="h-9 w-full rounded-lg border border-[#E5E9F2] bg-white px-3 text-xs font-medium text-slate-800 focus:border-[#0041A8] focus:outline-none"
+                      onChange={(e) => {
+                        setFinalDepartment(e.target.value);
+                        setFormErrors((prev) => ({
+                          ...prev,
+                          finalDepartment: undefined,
+                          reviewNote: undefined,
+                          duplicate: undefined,
+                        }));
+                      }}
+                      aria-invalid={Boolean(formErrors.finalDepartment)}
+                      className={`h-9 w-full rounded-lg border bg-white px-3 text-xs font-medium text-slate-800 focus:outline-none ${
+                        formErrors.finalDepartment
+                          ? 'border-rose-400 focus:border-rose-500'
+                          : 'border-[#E5E9F2] focus:border-[#0041A8]'
+                      }`}
                     >
-                      {FINAL_DEPARTMENTS.map((dept) => (
+                      <option value="">— Select final department —</option>
+                      {SELECTABLE_DEPARTMENTS.map((dept) => (
                         <option key={dept} value={dept}>
                           {dept}
                         </option>
                       ))}
                     </select>
+                    {formErrors.finalDepartment && (
+                      <p role="alert" className="mt-1 text-[11px] font-medium text-rose-600">
+                        {formErrors.finalDepartment}
+                      </p>
+                    )}
                   </div>
 
                   <div>
@@ -540,10 +589,27 @@ export default function HumanReviewPage({ searchQuery, onSearchChange }) {
                       id="review-operator-id"
                       type="text"
                       value={reviewerId}
-                      onChange={(e) => setReviewerId(e.target.value)}
+                      onChange={(e) => {
+                        setReviewerId(e.target.value);
+                        setFormErrors((prev) => ({
+                          ...prev,
+                          reviewerId: undefined,
+                          duplicate: undefined,
+                        }));
+                      }}
+                      aria-invalid={Boolean(formErrors.reviewerId)}
                       placeholder="e.g. demo-reviewer-1"
-                      className="h-9 w-full rounded-lg border border-[#E5E9F2] bg-white px-3 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#0041A8] focus:outline-none"
+                      className={`h-9 w-full rounded-lg border bg-white px-3 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none ${
+                        formErrors.reviewerId
+                          ? 'border-rose-400 focus:border-rose-500'
+                          : 'border-[#E5E9F2] focus:border-[#0041A8]'
+                      }`}
                     />
+                    {formErrors.reviewerId && (
+                      <p role="alert" className="mt-1 text-[11px] font-medium text-rose-600">
+                        {formErrors.reviewerId}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -552,26 +618,60 @@ export default function HumanReviewPage({ searchQuery, onSearchChange }) {
                     htmlFor="review-notes"
                     className="mb-1 block text-[11.5px] font-medium text-slate-700"
                   >
-                    Review Notes (optional)
+                    {finalDepartment &&
+                    finalDepartment !== selectedComplaint.mlPredictedDepartment ? (
+                      <span>
+                        Review Notes{' '}
+                        <span className="font-semibold text-[#0041A8]">
+                          (required — differs from AI suggestion &ldquo;
+                          {selectedComplaint.mlPredictedDepartment}&rdquo;)
+                        </span>
+                      </span>
+                    ) : (
+                      'Review Notes (optional)'
+                    )}
                   </label>
                   <textarea
                     id="review-notes"
                     rows={2}
                     value={reviewNote}
-                    onChange={(e) => setReviewNote(e.target.value)}
+                    onChange={(e) => {
+                      setReviewNote(e.target.value);
+                      setFormErrors((prev) => ({
+                        ...prev,
+                        reviewNote: undefined,
+                        duplicate: undefined,
+                      }));
+                    }}
+                    aria-invalid={Boolean(formErrors.reviewNote)}
                     placeholder="Reason for confirmation, department override, or further inspection..."
-                    className="w-full rounded-lg border border-[#E5E9F2] bg-white p-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#0041A8] focus:outline-none"
+                    className={`w-full rounded-lg border bg-white p-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none ${
+                      formErrors.reviewNote
+                        ? 'border-rose-400 focus:border-rose-500'
+                        : 'border-[#E5E9F2] focus:border-[#0041A8]'
+                    }`}
                   />
+                  {formErrors.reviewNote && (
+                    <p role="alert" className="mt-1 text-[11px] font-medium text-rose-600">
+                      {formErrors.reviewNote}
+                    </p>
+                  )}
                 </div>
 
-                {validationError && (
-                  <p className="mt-2 text-xs font-medium text-rose-600">{validationError}</p>
+                {formErrors.duplicate && (
+                  <div
+                    role="alert"
+                    className="mt-2.5 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    <span>{formErrors.duplicate}</span>
+                  </div>
                 )}
 
                 <div className="mt-3.5 flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
-                    onClick={() => handleDecision('Confirmed (Demo)')}
+                    onClick={() => handleDecision(ACTION_CONFIRMED)}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-[#0041A8] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#0A4FBE]"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
@@ -579,7 +679,7 @@ export default function HumanReviewPage({ searchQuery, onSearchChange }) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleDecision('Returned for Review')}
+                    onClick={() => handleDecision(ACTION_RETURNED)}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-800 transition-colors hover:bg-amber-100"
                   >
                     <AlertTriangle className="h-3.5 w-3.5" />
