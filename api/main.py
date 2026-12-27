@@ -8,6 +8,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from api.schemas import (
@@ -18,6 +19,13 @@ from api.schemas import (
 )
 from api.service import ComplaintRoutingService, ModelNotReadyError
 from routing import APP_VERSION
+
+ALLOWED_ORIGINS: tuple[str, ...] = (
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+)
+ALLOWED_METHODS: tuple[str, ...] = ("GET", "POST", "OPTIONS")
+ALLOWED_HEADERS: tuple[str, ...] = ("Accept", "Content-Type")
 
 
 def create_app(service: ComplaintRoutingService | None = None) -> FastAPI:
@@ -41,6 +49,13 @@ def create_app(service: ComplaintRoutingService | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     api_app.state.routing_service = routing_service
+    api_app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(ALLOWED_ORIGINS),
+        allow_credentials=False,
+        allow_methods=list(ALLOWED_METHODS),
+        allow_headers=list(ALLOWED_HEADERS),
+    )
 
     @api_app.exception_handler(RequestValidationError)
     async def validation_exception_handler(

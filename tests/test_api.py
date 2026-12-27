@@ -177,3 +177,143 @@ def test_http_classify_handles_unloaded_model_and_internal_error(tmp_path):
     assert resp_500.json()["error_code"] == "internal_error"
     assert "secret stack detail" not in resp_500.text
     assert "PII_MARKER_XYZ" not in resp_500.text
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+)
+def test_cors_allows_configured_frontend_origins(origin):
+    svc = _loaded_service()
+    with _get_test_client(service=svc) as client:
+        health_resp = client.get("/health", headers={"Origin": origin})
+        classify_resp = client.post(
+            "/complaints/classify",
+            headers={"Origin": origin},
+            json={"complaint_text": "There is no water supply today"},
+        )
+        validation_resp = client.post(
+            "/complaints/classify",
+            headers={"Origin": origin},
+            json={"complaint_text": "   "},
+        )
+
+    for resp, expected_status in (
+        (health_resp, 200),
+        (classify_resp, 200),
+        (validation_resp, 422),
+    ):
+        assert resp.status_code == expected_status
+        assert resp.headers.get("access-control-allow-origin") == origin
+        assert resp.headers.get("access-control-allow-credentials") != "true"
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://evil.example",
+        "http://localhost:3000",
+        "http://localhost:5173.evil.example",
+        "http://127.0.0.1:8000",
+    ],
+)
+def test_cors_rejects_unconfigured_origins(origin):
+    svc = _loaded_service()
+    with _get_test_client(service=svc) as client:
+        health_resp = client.get("/health", headers={"Origin": origin})
+        classify_resp = client.post(
+            "/complaints/classify",
+            headers={"Origin": origin},
+            json={"complaint_text": "There is no water supply today"},
+        )
+        preflight_resp = client.options(
+            "/complaints/classify",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Content-Type",
+            },
+        )
+
+    assert health_resp.status_code == 200
+    assert "access-control-allow-origin" not in health_resp.headers
+    assert classify_resp.status_code == 200
+    assert "access-control-allow-origin" not in classify_resp.headers
+    assert preflight_resp.status_code == 400
+    assert "access-control-allow-origin" not in preflight_resp.headers
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+)
+def test_cors_preflight_allows_configured_methods_and_headers(origin):
+    svc = _loaded_service()
+    with _get_test_client(service=svc) as client:
+        classify_preflight = client.options(
+            "/complaints/classify",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Accept, Content-Type",
+            },
+        )
+        health_preflight = client.options(
+            "/health",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+
+    assert classify_preflight.status_code == 200
+    assert classify_preflight.headers.get("access-control-allow-origin") == origin
+    assert classify_preflight.headers.get("access-control-allow-credentials") != "true"
+    allowed_methods = {
+        m.strip().upper()
+        for m in classify_preflight.headers.get("access-control-allow-methods", "").split(",")
+        if m.strip()
+    }
+    assert {"GET", "POST", "OPTIONS"}.issubset(allowed_methods)
+    allowed_headers = {
+        h.strip().lower()
+        for h in classify_preflight.headers.get("access-control-allow-headers", "").split(",")
+        if h.strip()
+    }
+    assert {"accept", "content-type"}.issubset(allowed_headers)
+
+    assert health_preflight.status_code == 200
+    assert health_preflight.headers.get("access-control-allow-origin") == origin
+    assert health_preflight.headers.get("access-control-allow-credentials") != "true"
+
+
+def test_cors_preflight_rejects_disallowed_method_and_header():
+    svc = _loaded_service()
+    origin = "http://localhost:5173"
+    with _get_test_client(service=svc) as client:
+        bad_method = client.options(
+            "/complaints/classify",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "DELETE",
+            },
+        )
+        bad_header = client.options(
+            "/complaints/classify",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "X-Disallowed-Header",
+            },
+        )
+
+    assert bad_method.status_code == 400
+    assert bad_header.status_code == 400
+    assert bad_method.headers.get("access-control-allow-credentials") != "true"
+    assert bad_header.headers.get("access-control-allow-credentials") != "true"
