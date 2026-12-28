@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import ApiHealthStatus from './components/ApiHealthStatus';
 import ComplaintTrendsCard from './components/ComplaintTrendsCard';
 import ComplaintsPage from './components/ComplaintsPage';
 import DepartmentDistributionCard from './components/DepartmentDistributionCard';
@@ -9,11 +10,13 @@ import SecondaryViewPlaceholder from './components/SecondaryViewPlaceholder';
 import Sidebar from './components/Sidebar';
 import TopNav from './components/TopNav';
 import { NAV_ITEMS } from './data/mockDashboardData';
+import { useApiHealth } from './hooks/useApiHealth';
 
 export default function App() {
   const [activeRoute, setActiveRoute] = useState('dashboard');
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const apiHealth = useApiHealth();
 
   const activeItem = NAV_ITEMS.find((item) => item.id === activeRoute) || NAV_ITEMS[0];
 
@@ -38,6 +41,7 @@ export default function App() {
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6">
           {activeRoute === 'dashboard' ? (
             <div className="space-y-5">
+              <ApiHealthStatus health={apiHealth} onRetry={apiHealth.retry} />
               <KpiOverviewStrip />
               <ComplaintTrendsCard />
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
