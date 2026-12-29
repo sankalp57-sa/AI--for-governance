@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import ApiHealthStatus from './components/ApiHealthStatus';
+import ComplaintClassifyPage from './components/ComplaintClassifyPage';
 import ComplaintTrendsCard from './components/ComplaintTrendsCard';
 import ComplaintsPage from './components/ComplaintsPage';
 import DepartmentDistributionCard from './components/DepartmentDistributionCard';
@@ -61,6 +62,11 @@ export default function App() {
                 </span>
               </footer>
             </div>
+          ) : activeRoute === 'live-monitoring' ? (
+            <ComplaintClassifyPage
+              apiHealth={apiHealth}
+              onBackToDashboard={() => setActiveRoute('dashboard')}
+            />
           ) : activeRoute === 'complaints' ? (
             <ComplaintsPage searchQuery={searchQuery} onSearchChange={setSearchQuery} />
           ) : activeRoute === 'human-review' ? (
