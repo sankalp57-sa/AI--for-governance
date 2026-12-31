@@ -136,6 +136,14 @@ class ClassifyComplaintResponse(BaseModel):
     explanation: ExplanationPayload
 
 
+class HealthComponents(BaseModel):
+    """Per-component readiness snapshot returned by GET /health."""
+
+    api: str
+    routing_model: str
+    dataset: str
+
+
 class HealthResponse(BaseModel):
     """Response payload for GET /health."""
 
@@ -146,6 +154,9 @@ class HealthResponse(BaseModel):
     model_version: str
     dataset_file: str
     data_classification: str = "synthetic_demo"
+    checked_at: str | None = None
+    uptime_seconds: float | None = Field(default=None, ge=0.0)
+    components: HealthComponents | None = None
     detail: str | None = None
 
 

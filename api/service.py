@@ -1,11 +1,18 @@
 """Service wrapper reusing CivicAI's existing routing and explainability engine."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
+import time
 from typing import Any
 import pandas as pd
 
-from api.schemas import ClassifyComplaintRequest, ClassifyComplaintResponse, HealthResponse
+from api.schemas import (
+    ClassifyComplaintRequest,
+    ClassifyComplaintResponse,
+    HealthComponents,
+    HealthResponse,
+)
 from routing import APP_VERSION
 from routing.engine import route_complaint, train_routing_model
 from routing.explainability import explain_complaint_routing
@@ -33,6 +40,7 @@ class ComplaintRoutingService:
         self.random_state = random_state
         self._model = model
         self._load_error: str | None = None
+        self._started_monotonic = time.monotonic()
 
     @property
     def is_ready(self) -> bool:
@@ -54,6 +62,14 @@ class ComplaintRoutingService:
             self._load_error = "Failed to initialize routing model from configured dataset."
 
     def health(self) -> HealthResponse:
+        dataset_available = self.data_path.exists()
+        uptime_seconds = round(max(0.0, time.monotonic() - self._started_monotonic), 3)
+        checked_at = datetime.now(timezone.utc).isoformat()
+        components = HealthComponents(
+            api="ok",
+            routing_model="ready" if self.is_ready else "unavailable",
+            dataset="available" if dataset_available else "missing",
+        )
         return HealthResponse(
             status="ok" if self.is_ready else "degraded",
             service=SERVICE_NAME,
@@ -62,6 +78,9 @@ class ComplaintRoutingService:
             model_version=MODEL_VERSION,
             dataset_file=self.data_path.name,
             data_classification="synthetic_demo",
+            checked_at=checked_at,
+            uptime_seconds=uptime_seconds,
+            components=components,
             detail=None if self.is_ready else (self._load_error or "Routing model not loaded."),
         )
 
