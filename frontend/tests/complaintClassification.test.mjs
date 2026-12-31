@@ -5,9 +5,13 @@ import {
   formatAgreementStatus,
   formatDepartmentLabel,
   formatRoutingMethod,
+  formatScorePercent,
+  getLowScoreSignals,
+  getTopAlternativePredictions,
   normalizeClassificationResult,
   runComplaintClassification,
   validateClassificationForm,
+  validateClassificationResponse,
 } from '../src/utils/complaintClassification.js';
 import { ApiError } from '../src/services/api.js';
 
@@ -31,11 +35,13 @@ const SAMPLE_FASTAPI_RESPONSE = {
   second_label: 'drainage',
   second_score: 0.192,
   review_required: true,
-  reason_codes: ['below_threshold', 'small_margin'],
+  reason_codes: ['below_review_threshold', 'top_two_model_scores_close'],
   rule_candidates: { water_supply: ['no water', 'water supply'] },
   alternatives: [
     { label: 'water_supply', score: 0.241 },
     { label: 'drainage', score: 0.192 },
+    { label: 'sanitation', score: 0.151 },
+    { label: 'roads', score: 0.12 },
   ],
   policy_note: 'Recommendation only. A staff member must confirm the final department.',
   explanation: {
@@ -60,6 +66,7 @@ const SAMPLE_FASTAPI_RESPONSE = {
       alternatives: [
         { label: 'water_supply', score: 0.241 },
         { label: 'drainage', score: 0.192 },
+        { label: 'sanitation', score: 0.151 },
       ],
       top_feature_contributions: [
         {
@@ -81,12 +88,17 @@ const SAMPLE_FASTAPI_RESPONSE = {
     },
     human_review: {
       required: true,
-      reason_codes: ['below_threshold', 'small_margin'],
+      reason_codes: ['below_review_threshold', 'top_two_model_scores_close'],
       reasons: [
         {
-          code: 'below_threshold',
-          condition: 'score < 0.55',
-          detail: 'Top uncalibrated ML score (0.241) is below 0.55.',
+          code: 'below_review_threshold',
+          condition: 'top_score < 0.55',
+          detail: 'Top uncalibrated ML score (0.241) is below review threshold (0.55).',
+        },
+        {
+          code: 'top_two_model_scores_close',
+          condition: 'score_margin < 0.10',
+          detail: 'Top-two class score margin (0.049) is below margin threshold (0.10).',
         },
       ],
     },
@@ -129,7 +141,51 @@ test('validateClassificationForm enforces FastAPI request bounds', () => {
   });
 });
 
-test('runComplaintClassification integrates live classifyComplaint() with FastAPI schema', async () => {
+test('validateClassificationResponse rejects malformed API payloads', () => {
+  assert.equal(validateClassificationResponse(null).valid, false);
+  assert.equal(validateClassificationResponse([]).valid, false);
+
+  const missingReviewFlag = { ...SAMPLE_FASTAPI_RESPONSE };
+  delete missingReviewFlag.review_required;
+  assert.equal(validateClassificationResponse(missingReviewFlag).valid, false);
+
+  const outOfRangeScore = { ...SAMPLE_FASTAPI_RESPONSE, score: 1.4 };
+  assert.equal(validateClassificationResponse(outOfRangeScore).valid, false);
+
+  const stringScore = { ...SAMPLE_FASTAPI_RESPONSE, score: '0.241' };
+  assert.equal(validateClassificationResponse(stringScore).valid, false);
+
+  const missingCalibrated = { ...SAMPLE_FASTAPI_RESPONSE };
+  delete missingCalibrated.score_is_calibrated;
+  assert.equal(validateClassificationResponse(missingCalibrated).valid, false);
+
+  const badAlternative = {
+    ...SAMPLE_FASTAPI_RESPONSE,
+    alternatives: [{ label: 'water_supply', score: 2.0 }],
+  };
+  assert.equal(validateClassificationResponse(badAlternative).valid, false);
+
+  const badRuleCandidates = {
+    ...SAMPLE_FASTAPI_RESPONSE,
+    rule_candidates: { water_supply: 'not-an-array' },
+  };
+  assert.equal(validateClassificationResponse(badRuleCandidates).valid, false);
+
+  const mismatchedReview = {
+    ...SAMPLE_FASTAPI_RESPONSE,
+    review_required: true,
+    explanation: {
+      ...SAMPLE_FASTAPI_RESPONSE.explanation,
+      human_review: {
+        ...SAMPLE_FASTAPI_RESPONSE.explanation.human_review,
+        required: false,
+      },
+    },
+  };
+  assert.equal(validateClassificationResponse(mismatchedReview).valid, false);
+});
+
+test('runComplaintClassification integrates live classifyComplaint() with percentages and top 3 predictions', async () => {
   let captured = null;
   const fetchImpl = async (url, init) => {
     captured = { url, method: init.method, headers: init.headers, body: JSON.parse(init.body) };
@@ -168,12 +224,46 @@ test('runComplaintClassification integrates live classifyComplaint() with FastAP
   assert.equal(result.routingMethodRaw, 'hybrid_agreed');
   assert.equal(result.routingMethodDisplay, 'Hybrid (Rule & ML Agreed)');
   assert.equal(result.score, 0.241);
+  assert.equal(result.scorePercent, '24.1%');
   assert.equal(result.scoreIsCalibrated, false);
   assert.equal(result.reviewRequired, true);
-  assert.equal(result.alternatives.length, 2);
+  assert.equal(result.hasProbabilityOutput, true);
+  assert.equal(result.topAlternatives.length, 3);
+  assert.equal(result.topAlternatives[0].rank, 1);
+  assert.equal(result.topAlternatives[0].isTopPrediction, true);
+  assert.equal(result.topAlternatives[0].scorePercent, '24.1%');
+  assert.equal(result.topAlternatives[2].displayLabel, 'Sanitation');
+  assert.equal(result.lowScoreSignals.isLowScore, true);
+  assert.equal(result.lowScoreSignals.isBelowThreshold, true);
+  assert.equal(result.lowScoreSignals.isCloseMargin, true);
+  assert.equal(result.lowScoreSignals.reasons.length, 2);
   assert.equal(result.explanation.mlEvidence.top_feature_contributions[0].feature, 'water');
   assert.equal(result.explanation.ruleMlAgreement.agree, true);
-  assert.equal(result.explanation.humanReview.reasons[0].code, 'below_threshold');
+});
+
+test('getTopAlternativePredictions and getLowScoreSignals avoid fabricated data and arbitrary thresholds', () => {
+  const noProb = {
+    isMock: false,
+    explanation: { mlEvidence: { available: false } },
+    alternatives: [{ label: 'roads', displayLabel: 'Roads', score: 0.4 }],
+  };
+  assert.deepEqual(getTopAlternativePredictions(noProb), []);
+
+  const mockWithAlts = {
+    isMock: true,
+    alternatives: [{ label: 'roads', displayLabel: 'Roads', score: 0.4 }],
+  };
+  assert.deepEqual(getTopAlternativePredictions(mockWithAlts), []);
+
+  // Even a score of 0.35 must not trigger a low-score warning without backend reason codes.
+  const noBackendLowScoreFlag = getLowScoreSignals({
+    score: 0.35,
+    reasonCodes: ['no_extra_review_triggered_by_demo_policy'],
+    explanation: { humanReview: { reasons: [] } },
+  });
+  assert.equal(noBackendLowScoreFlag.isLowScore, false);
+  assert.equal(noBackendLowScoreFlag.isBelowThreshold, false);
+  assert.equal(noBackendLowScoreFlag.isCloseMargin, false);
 });
 
 test('mock mode stays explicit and never fabricates explainability or calls fetch', async () => {
@@ -199,15 +289,27 @@ test('mock mode stays explicit and never fabricates explainability or calls fetc
   assert.equal(outcome.result.isMock, true);
   assert.equal(outcome.result.persisted, false);
   assert.equal(outcome.result.explanation, null);
+  assert.equal(outcome.result.hasProbabilityOutput, false);
+  assert.deepEqual(outcome.result.topAlternatives, []);
   assert.equal(outcome.result.routingMethodDisplay, null);
   assert.equal(outcome.result.scoreIsCalibrated, false);
 });
 
-test('live mode rejects mock responses and never silently falls back on network or HTTP errors', async () => {
+test('live mode rejects mock or malformed responses and handles network/HTTP errors without fallback', async () => {
   assert.throws(
     () => normalizeClassificationResult({ source: 'mock', suggested_label: 'roads' }, { requestedMock: false }),
     (err) => err instanceof ApiError && err.errorCode === 'unexpected_mock_response'
   );
+
+  const malformedOutcome = await runComplaintClassification({
+    formValues: { complaintText: 'No water supply', threshold: 0.55, marginThreshold: 0.1 },
+    useMock: false,
+    fetchImpl: async () => jsonResponse({ suggested_label: 'water_supply', score: 9.5 }),
+  });
+  assert.equal(malformedOutcome.ok, false);
+  assert.equal(malformedOutcome.stage, 'api');
+  assert.equal(malformedOutcome.error.kind, 'invalid_response');
+  assert.ok(malformedOutcome.error.details.length >= 1);
 
   const networkOutcome = await runComplaintClassification({
     formValues: { complaintText: 'No water supply', threshold: 0.55, marginThreshold: 0.1 },
@@ -288,6 +390,11 @@ test('runComplaintClassification stops at local validation before calling classi
 });
 
 test('format helpers and server error mapping handle edge cases safely', () => {
+  assert.equal(formatScorePercent(0.241), '24.1%');
+  assert.equal(formatScorePercent(0), '0.0%');
+  assert.equal(formatScorePercent(1), '100.0%');
+  assert.equal(formatScorePercent(1.2), null);
+  assert.equal(formatScorePercent(null), null);
   assert.equal(formatDepartmentLabel('street_lighting'), 'Street Lighting');
   assert.equal(formatDepartmentLabel(null), 'Not predicted');
   assert.equal(formatRoutingMethod(null), null);

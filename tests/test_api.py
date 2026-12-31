@@ -108,6 +108,8 @@ def _get_test_client(service=None):
 
 
 def test_http_health_ready_and_degraded(tmp_path):
+    from datetime import datetime
+
     svc_ok = _loaded_service()
     with _get_test_client(service=svc_ok) as client:
         resp = client.get("/health")
@@ -117,13 +119,30 @@ def test_http_health_ready_and_degraded(tmp_path):
     assert body["model_loaded"] is True
     assert body["app_version"] == APP_VERSION
     assert body["data_classification"] == "synthetic_demo"
+    assert isinstance(body["uptime_seconds"], (int, float))
+    assert body["uptime_seconds"] >= 0.0
+    parsed_ts = datetime.fromisoformat(body["checked_at"])
+    assert parsed_ts.tzinfo is not None
+    assert body["components"] == {
+        "api": "ok",
+        "routing_model": "ready",
+        "dataset": "available",
+    }
 
     svc_down = ComplaintRoutingService(data_path=tmp_path / "missing.csv")
     with _get_test_client(service=svc_down) as client:
         resp_down = client.get("/health")
     assert resp_down.status_code == 200
-    assert resp_down.json()["status"] == "degraded"
-    assert resp_down.json()["model_loaded"] is False
+    body_down = resp_down.json()
+    assert body_down["status"] == "degraded"
+    assert body_down["model_loaded"] is False
+    assert isinstance(body_down["uptime_seconds"], (int, float))
+    assert datetime.fromisoformat(body_down["checked_at"]).tzinfo is not None
+    assert body_down["components"] == {
+        "api": "ok",
+        "routing_model": "unavailable",
+        "dataset": "missing",
+    }
 
 
 def test_http_classify_returns_structured_result():
